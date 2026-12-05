@@ -1,0 +1,7 @@
+{
+  "name": "gut-atlas-app",
+  "private": true,
+  "scripts": {
+    "test": "node scripts/smoke.js && node scripts/check-boot.js && node scripts/check-sw.js"
+  }
+}
