@@ -156,124 +156,31 @@
   }
   K.Builder = Builder;
 
-  // ===== 形の部品 =====
+  // ===== 形の部品（キャッシュ＋事前ベイク連携）=====
   const GEO = {};
   K.shared = (g) => { g.userData.shared = true; return g; };
-  K.cache = (key, fn) => GEO[key] || (GEO[key] = K.shared(fn()));
-  K.cachePeek = (key) => GEO[key] || null;
-  K.sphere = (r, seg) => K.cache("sph" + r + "_" + (seg || 16), () => new THREE.SphereGeometry(r, seg || 16, Math.max(8, Math.round((seg || 16) * 0.7))));
-
-  // 半径が場所で変わる管。rFn(t) で t∈[0,1] の半径、bump(t,θ) で表面の凹凸
-  K.varTube = (pts, rFn, segs, radSegs, opt) => {
-    opt = opt || {};
-    const curve = new THREE.CatmullRomCurve3(pts.map((p) => new THREE.Vector3(p[0], p[1], p[2])), false, "centripetal");
-    const n = segs || 120, m = radSegs || 18;
-    const frames = curve.computeFrenetFrames(n, false);
-    const pos = new Float32Array((n + 1) * (m + 1) * 3), uv = new Float32Array((n + 1) * (m + 1) * 2);
-    const P = new THREE.Vector3();
-    for (let i = 0; i <= n; i++) {
-      const t = i / n;
-      curve.getPointAt(t, P);
-      const N = frames.normals[i], B = frames.binormals[i];
-      const r0 = rFn(t);
-      for (let j = 0; j <= m; j++) {
-        const th = j / m * Math.PI * 2;
-        const r = r0 * (opt.bump ? opt.bump(t, th) : 1);
-        const c = Math.cos(th), s = Math.sin(th);
-        const k = (i * (m + 1) + j) * 3;
-        pos[k] = P.x + r * (c * N.x + s * B.x); pos[k + 1] = P.y + r * (c * N.y + s * B.y); pos[k + 2] = P.z + r * (c * N.z + s * B.z);
-        uv[(i * (m + 1) + j) * 2] = t; uv[(i * (m + 1) + j) * 2 + 1] = j / m;
-      }
+  K.cache = (key, fn) => {
+    if (GEO[key]) return GEO[key];
+    const bk = window.GutBaked;
+    if (bk && !window.__BAKE_CAPTURE) {
+      const hit = bk.get(key);
+      if (hit) { GEO[key] = hit; return hit; }
     }
-    const idx = [];
-    for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) {
-      const a = i * (m + 1) + j, b = a + m + 1;
-      idx.push(a, b, a + 1, b, b + 1, a + 1);
-    }
-    // 両端をふさぐ
-    if (opt.caps !== false) {
-      const base = (n + 1) * (m + 1);
-      const ends = [0, n];
-      const capPos = [];
-      ends.forEach((i, e) => {
-        let cx = 0, cy = 0, cz = 0;
-        for (let j = 0; j < m; j++) { const k = (i * (m + 1) + j) * 3; cx += pos[k]; cy += pos[k + 1]; cz += pos[k + 2]; }
-        capPos.push(cx / m, cy / m, cz / m);
-        const ci = base + e;
-        for (let j = 0; j < m; j++) {
-          const a = i * (m + 1) + j;
-          if (e === 0) idx.push(ci, a + 1, a); else idx.push(ci, a, a + 1);
-        }
-      });
-      const p2 = new Float32Array(pos.length + 6); p2.set(pos); p2.set(capPos, pos.length);
-      const uv2 = new Float32Array(uv.length + 4); uv2.set(uv);
-      const g = new THREE.BufferGeometry();
-      g.setAttribute("position", new THREE.BufferAttribute(p2, 3));
-      g.setAttribute("uv", new THREE.BufferAttribute(uv2, 2));
-      g.setIndex(idx); g.computeVertexNormals();
-      g.userData.curve = curve;
-      return g;
-    }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-    g.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
-    g.setIndex(idx); g.computeVertexNormals();
-    g.userData.curve = curve;
+    const g = K.shared(fn());
+    GEO[key] = g;
+    if (window.__BAKE_CAPTURE) window.__BAKE_CAPTURE.onGeo(key, g);
     return g;
   };
+  K.cachePeek = (key) => {
+    if (GEO[key]) return GEO[key];
+    const bk = window.GutBaked;
+    if (bk && !window.__BAKE_CAPTURE) {
+      const hit = bk.get(key);
+      if (hit) { GEO[key] = hit; return hit; }
+    }
+    return null;
+  };
 
-  // 指状の突起（絨毛など）：底面 y=0 から +y に高さ h、半径 r、先端は丸い
-  K.fingerProfile = (h, r, flare) => {
-    const pts = [];
-    const f = flare === undefined ? 0.25 : flare;
-    pts.push(new THREE.Vector2(0.0001, -0.02));
-    pts.push(new THREE.Vector2(r * (1 + f), -0.02));
-    for (let i = 0; i <= 6; i++) { const t = i / 6; pts.push(new THREE.Vector2(r * (1 + f * (1 - t) * (1 - t)), t * (h - r) * 0.35)); }
-    const yTop = h - r;
-    for (let i = 1; i <= 4; i++) { const t = i / 4; pts.push(new THREE.Vector2(r * (1 - 0.04 * t), (h - r) * (0.35 + 0.65 * t))); }
-    for (let i = 1; i <= 8; i++) { const a = i / 8 * Math.PI / 2; pts.push(new THREE.Vector2(Math.max(0.0001, r * Math.cos(a)), yTop + r * Math.sin(a))); }
-    return pts;
-  };
-  K.finger = (h, r, flare, seg, phiStart, phiLen) => {
-    const key = ["fg", h, r, flare, seg, phiStart, phiLen].join("_");
-    return K.cache(key, () => { const g = new THREE.LatheGeometry(K.fingerProfile(h, r, flare), seg || 14, phiStart || 0, phiLen || Math.PI * 2); g.computeVertexNormals(); return g; });
-  };
-  // 葉状（十二指腸の幅広い絨毛）：指を x 方向に広げ z 方向に薄くする
-  K.leaf = (h, r, wx, wz) => K.cache(["lf", h, r, wx, wz].join("_"), () => { const g = new THREE.LatheGeometry(K.fingerProfile(h, r, 0.18), 16); g.scale(wx, 1, wz); g.computeVertexNormals(); return g; });
-
-  // 2Dの形（Shape）を厚みをつけて立体にする（z: 0..depth）
-  K.extrude = (shape, depth, bevel, curveSeg) => {
-    const b = bevel || 0;
-    const g = new THREE.ExtrudeGeometry(shape, { depth: Math.max(0.001, depth - 2 * b), bevelEnabled: b > 0, bevelThickness: b, bevelSize: b * 0.8, bevelSegments: 2, curveSegments: curveSeg || 24, steps: 1 });
-    g.translate(0, 0, b);
-    g.computeVertexNormals();
-    return g;
-  };
-  // 輪の一部（扇形の帯）を z 方向に伸ばした立体
-  K.sectorShape = (r0, r1, a0, a1) => {
-    const s = new THREE.Shape();
-    s.moveTo(r1 * Math.cos(a0), r1 * Math.sin(a0));
-    s.absarc(0, 0, r1, a0, a1, false);
-    s.lineTo(r0 * Math.cos(a1), r0 * Math.sin(a1));
-    s.absarc(0, 0, r0, a1, a0, true);
-    s.closePath();
-    return s;
-  };
-  K.ringShape = (r0, r1) => {
-    const s = new THREE.Shape(); s.absarc(0, 0, r1, 0, Math.PI * 2, false);
-    if (r0 > 0) { const h = new THREE.Path(); h.absarc(0, 0, r0, 0, Math.PI * 2, true); s.holes.push(h); }
-    return s;
-  };
-  K.polyShape = (pts, holes) => {
-    const s = new THREE.Shape(pts.map((p) => new THREE.Vector2(p[0], p[1])));
-    (holes || []).forEach((h) => s.holes.push(new THREE.Path(h.map((p) => new THREE.Vector2(p[0], p[1])))));
-    return s;
-  };
-  K.ellipsePts = (cx, cy, rx, ry, n, rot) => {
-    const out = [], c = Math.cos(rot || 0), s = Math.sin(rot || 0);
-    for (let i = 0; i < (n || 16); i++) { const a = i / (n || 16) * Math.PI * 2; const x = rx * Math.cos(a), y = ry * Math.sin(a); out.push([cx + x * c - y * s, cy + x * s + y * c]); }
-    return out;
-  };
   // 折れ線（開いた線）を左右にずらす（2D）。dist>0 で進行方向の左側
   K.offsetLine = (pts, dist) => {
     const out = [];
@@ -297,32 +204,6 @@
     return out;
   };
 
-  // 複数の形を1つにまとめる（行列つき）
-  K.merge = (items) => {
-    let nV = 0, nI = 0;
-    items.forEach((it) => { const g = it.g; nV += g.attributes.position.count; nI += g.index ? g.index.count : g.attributes.position.count; });
-    const pos = new Float32Array(nV * 3), nor = new Float32Array(nV * 3);
-    const idx = nV > 65535 ? new Uint32Array(nI) : new Uint16Array(nI);
-    const v = new THREE.Vector3(), n = new THREE.Vector3(), nm = new THREE.Matrix3();
-    let vo = 0, io = 0;
-    items.forEach((it) => {
-      const g = it.g, M = it.m || new THREE.Matrix4(); nm.getNormalMatrix(M);
-      const gp = g.attributes.position, gn = g.attributes.normal, c = gp.count;
-      for (let i = 0; i < c; i++) {
-        v.fromBufferAttribute(gp, i).applyMatrix4(M); pos.set([v.x, v.y, v.z], (vo + i) * 3);
-        if (gn) { n.fromBufferAttribute(gn, i).applyMatrix3(nm).normalize(); nor.set([n.x, n.y, n.z], (vo + i) * 3); }
-      }
-      if (g.index) { const a = g.index.array; for (let i = 0; i < a.length; i++) idx[io + i] = a[i] + vo; io += a.length; }
-      else { for (let i = 0; i < c; i++) idx[io + i] = vo + i; io += c; }
-      vo += c;
-    });
-    const out = new THREE.BufferGeometry();
-    out.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-    out.setAttribute("normal", new THREE.BufferAttribute(nor, 3));
-    out.setIndex(new THREE.BufferAttribute(idx, 1));
-    out.computeBoundingSphere();
-    return out;
-  };
   K.M = (x, y, z, rx, ry, rz, sx, sy, sz) => {
     const o = new THREE.Object3D();
     o.position.set(x || 0, y || 0, z || 0); o.rotation.set(rx || 0, ry || 0, rz || 0);
@@ -337,30 +218,6 @@
     const sc = Array.isArray(s) ? new THREE.Vector3(s[0], s[1], s[2]) : new THREE.Vector3(s || 1, s || 1, s || 1);
     return new THREE.Matrix4().compose(new THREE.Vector3(p[0], p[1], p[2]), q, sc);
   };
-
-  // 断面に半分だけ顔を出す粒（裏は半球、表は平らな切り口）。plane z=z0、+z 側が手前
-  K.cutBlob = (B, c, r, tissue, sid, z0, ring) => {
-    const g = new THREE.Group();
-    const back = new THREE.Mesh(K.cache("hemi" + r, () => new THREE.SphereGeometry(r, 16, 10, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2).rotateX(-Math.PI / 2)), K.mat(tissue, "wet"));
-    back.position.set(c[0], c[1], z0);
-    const cap = new THREE.Mesh(K.cache("cap" + r, () => new THREE.CircleGeometry(r, 22)), K.mat(tissue, "clay"));
-    cap.position.set(c[0], c[1], z0 + 0.004);
-    g.add(back, cap);
-    if (ring) {
-      const inner = new THREE.Mesh(K.cache("cap" + (r * ring[0]).toFixed(3), () => new THREE.CircleGeometry(r * ring[0], 20)), K.mat(ring[1], "clay"));
-      inner.position.set(c[0] + r * 0.12, c[1] + r * 0.1, z0 + 0.008);
-      g.add(inner);
-    }
-    g.traverse((o) => { if (o.isMesh) { o.castShadow = false; o.receiveShadow = true; } });
-    return B.add(g, sid);
-  };
-
-  // 矢印（流れの向き）
-  K.arrowGeo = () => K.cache("arrow", () => {
-    const shaft = new THREE.CylinderGeometry(0.018, 0.018, 0.12, 8); shaft.rotateZ(-Math.PI / 2); shaft.translate(-0.03, 0, 0);
-    const head = new THREE.ConeGeometry(0.045, 0.09, 12); head.rotateZ(-Math.PI / 2); head.translate(0.07, 0, 0);
-    return K.merge([{ g: shaft }, { g: head }]);
-  });
 
   // IgA（Y字×2＋J鎖の二量体、分泌成分つき）
   function dimerFn() {

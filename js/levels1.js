@@ -379,6 +379,41 @@
     const appendixTB = appendixPts ? buildTubeData(appendixPts, (t) => 0.088 - 0.014 * t, 14) : null;
     const colonTB = buildTubeData(colonPts, colonRFn, human ? 112 : 76, human ? 0.04 : 0.01);
 
+    // サブ曲線とパイエル板ラベル位置（軽量なので常に計算）
+    const duoCurve = new THREE.CatmullRomCurve3(subPts(siTB.curve, 0, duoFrac, 40).map((p) => new THREE.Vector3(p[0], p[1], p[2])), false, "centripetal");
+    const jejCurve = new THREE.CatmullRomCurve3(subPts(siTB.curve, duoFrac, jejEndFrac, 90).map((p) => new THREE.Vector3(p[0], p[1], p[2])), false, "centripetal");
+    const ileCurve = new THREE.CatmullRomCurve3(subPts(siTB.curve, jejEndFrac, 1, 90).map((p) => new THREE.Vector3(p[0], p[1], p[2])), false, "centripetal");
+    const ppSpots = [];
+    const npp = human ? 11 : 8;
+    const vTmp = new THREE.Vector3(), tgTmp = new THREE.Vector3(), upTmp = new THREE.Vector3(0, 0, 1);
+    for (let i = 0; i < npp; i++) {
+      const t = human ? 0.52 + 0.43 * i / (npp - 1) : 0.22 + 0.72 * i / (npp - 1);
+      siTB.curve.getPointAt(t, vTmp); siTB.curve.getTangentAt(t, tgTmp);
+      const nrm = upTmp.clone().addScaledVector(tgTmp, -tgTmp.z).normalize();
+      ppSpots.push([vTmp.x + nrm.x * (siR + 0.02), vTmp.y + nrm.y * (siR + 0.02), vTmp.z + nrm.z * (siR + 0.02)]);
+    }
+
+    // 事前ベイク済みジオメトリが揃っていれば S.mesh をスキップして即返す
+    const sids = human ? ["esophagus", "stomach", "duodenum", "jejunum", "ileum", "cecum", "colon", "appendix"]
+                       : ["esophagus", "stomach", "duodenum", "jejunum", "ileum", "cecum", "colon"];
+    const bakedOrgans = {};
+    let allBaked = true;
+    for (const sid of sids) {
+      const hit = K.cachePeek(`l1_org_${sp}_${sid}`);
+      if (hit) bakedOrgans[sid] = hit; else { allBaked = false; break; }
+    }
+    const bakedPP = allBaked ? K.cachePeek(`l1_pp_${sp}`) : null;
+    const bakedCP = (allBaked && !human) ? K.cachePeek(`l1_cp_${sp}`) : null;
+    if (allBaked && bakedPP && (human || bakedCP)) {
+      const entry = {
+        organGeos: bakedOrgans, ppGeo: bakedPP, ppSpots, cecalPatchGeo: bakedCP,
+        siCurve: siTB.curve, duoCurve, jejCurve, ileCurve, colonCurve: colonTB.curve,
+        siR, colonR
+      };
+      L1_CACHE[sp] = entry;
+      return entry;
+    }
+
     const fEsoph = (x, y, z) => evalTube(esophTB, x, y, z);
     const fStomach = S.bounded(stomachSDF, human ? [-0.35, 1.25, -0.68] : [-0.28, 1.55, -0.62], human ? [2.15, 3.72, 0.68] : [2.05, 3.05, 0.62], 0.45);
     const fSI = (x, y, z) => evalTube(siTB, x, y, z);
@@ -511,14 +546,15 @@
       if (dl < bestD) { bestD = dl; sid = "colon"; }
       return sid;
     };
-    const organGeos = splitGeometryBySid(fullGeo, classify);
+    const rawOrganGeos = splitGeometryBySid(fullGeo, classify);
     fullGeo.dispose();
+    const organGeos = {};
+    for (const sid of Object.keys(rawOrganGeos)) {
+      organGeos[sid] = K.cache(`l1_org_${sp}_${sid}`, () => rawOrganGeos[sid]);
+    }
 
     // ---- パイエル板（小腸壁の曲面に沿って少しだけ盛り上がる白い斑：SDF交差）----
     const ppGeos = [];
-    const ppSpots = [];
-    const npp = human ? 11 : 8;
-    const vTmp = new THREE.Vector3(), tgTmp = new THREE.Vector3(), upTmp = new THREE.Vector3(0, 0, 1);
     for (let i = 0; i < npp; i++) {
       const t = human ? 0.52 + 0.43 * i / (npp - 1) : 0.22 + 0.72 * i / (npp - 1);
       siTB.curve.getPointAt(t, vTmp); siTB.curve.getTangentAt(t, tgTmp);
@@ -526,7 +562,6 @@
       const nrm = upTmp.clone().addScaledVector(tgTmp, -tgTmp.z).normalize();
       const side = new THREE.Vector3().crossVectors(tgTmp, nrm).normalize();
       const cx = vTmp.x + nrm.x * siR * 0.72, cy = vTmp.y + nrm.y * siR * 0.72, cz = vTmp.z + nrm.z * siR * 0.72;
-      ppSpots.push([vTmp.x + nrm.x * (siR + 0.02), vTmp.y + nrm.y * (siR + 0.02), vTmp.z + nrm.z * (siR + 0.02)]);
       const rx = siR * (human ? 0.92 : 0.88), ry = siR * 0.56, rz = siR * 0.58;
       const tX = tgTmp.x, tY = tgTmp.y, tZ = tgTmp.z;
       const sX = side.x, sY = side.y, sZ = side.z;
@@ -552,28 +587,28 @@
       });
       ppGeos.push(pg);
     }
-    const ppGeo = mergeColorGeos(ppGeos);
-    ppGeos.forEach((g) => g.dispose());
+    const ppGeo = K.cache(`l1_pp_${sp}`, () => {
+      const m = mergeColorGeos(ppGeos);
+      ppGeos.forEach((g) => g.dispose());
+      return m;
+    });
 
     // ---- マウス盲腸のリンパ組織（盲腸先端に沿う白い斑：SDF交差）----
     let cecalPatchGeo = null;
     if (!human) {
-      const cpC = [1.86, -2.32, 0.24];
-      const cpEll = S.ellipsoid(cpC, [0.23, 0.16, 0.24]);
-      const cpF = (x, y, z) => S.smax(fCecum(x, y, z) - 0.024, cpEll(x, y, z), 0.022);
-      cecalPatchGeo = K.shared(S.mesh(cpF, [cpC[0] - 0.30, cpC[1] - 0.24, cpC[2] - 0.30], [cpC[0] + 0.30, cpC[1] + 0.24, cpC[2] + 0.30], 26, {
-        color: (x, y, z) => {
-          const fol = S.cellPattern(x * 16, y * 16, z * 16);
-          return S.mix(S.hex(0xf8f3e8), S.hex(0xe5d8c4), S.smooth(0.12, 0.42, fol) * 0.45);
-        },
-        ao: fTotal, aoDist: 0.18, aoMin: 0.60
-      }));
+      cecalPatchGeo = K.cache(`l1_cp_${sp}`, () => {
+        const cpC = [1.86, -2.32, 0.24];
+        const cpEll = S.ellipsoid(cpC, [0.23, 0.16, 0.24]);
+        const cpF = (x, y, z) => S.smax(fCecum(x, y, z) - 0.024, cpEll(x, y, z), 0.022);
+        return S.mesh(cpF, [cpC[0] - 0.30, cpC[1] - 0.24, cpC[2] - 0.30], [cpC[0] + 0.30, cpC[1] + 0.24, cpC[2] + 0.30], 26, {
+          color: (x, y, z) => {
+            const fol = S.cellPattern(x * 16, y * 16, z * 16);
+            return S.mix(S.hex(0xf8f3e8), S.hex(0xe5d8c4), S.smooth(0.12, 0.42, fol) * 0.45);
+          },
+          ao: fTotal, aoDist: 0.18, aoMin: 0.60
+        });
+      });
     }
-
-    // サブ曲線（採取部位・ラベル座標用）
-    const duoCurve = new THREE.CatmullRomCurve3(subPts(siTB.curve, 0, duoFrac, 40).map((p) => new THREE.Vector3(p[0], p[1], p[2])), false, "centripetal");
-    const jejCurve = new THREE.CatmullRomCurve3(subPts(siTB.curve, duoFrac, jejEndFrac, 90).map((p) => new THREE.Vector3(p[0], p[1], p[2])), false, "centripetal");
-    const ileCurve = new THREE.CatmullRomCurve3(subPts(siTB.curve, jejEndFrac, 1, 90).map((p) => new THREE.Vector3(p[0], p[1], p[2])), false, "centripetal");
 
     const entry = {
       organGeos, ppGeo, ppSpots, cecalPatchGeo,
@@ -808,11 +843,20 @@
     const rho0 = 0.20;
     const pitch = (P.hMax + 0.07) * 1.24;
     const thetaMax = Math.PI * 2 * 2.20;
+    const bands = K.WALL_BANDS(serosaSid);
+    const prefix = `l2_spiral_${sp}_${site}_${tag}`;
+    let allHit = true;
+    const cached = [];
+    for (const b of bands) {
+      const g = K.cachePeek(prefix + "_" + b.key);
+      if (g) cached.push({ key: b.key, tissue: b.tissue, sid: b.sid, geo: g });
+      else { allHit = false; break; }
+    }
+    if (allHit && cached.length) return { rho0, pitch, thetaMax, parts: cached };
+
     const evalDepth = Math.max(depth, 0.42);
     const zScale = depth / evalDepth;
     const halfD = evalDepth * 0.5;
-    const bands = K.WALL_BANDS(serosaSid);
-    const prefix = `l2_spiral_${sp}_${site}_${tag}`;
     const rMax = rho0 + pitch * (thetaMax / (Math.PI * 2)) + P.hTop + 0.14;
     const f = (x, y, z) => {
       const spR = evalSpiralRibbon(x, y, rho0, pitch, thetaMax, P.hTop);
@@ -841,11 +885,23 @@
   function getL2StripLayers(sp, site, len, hStart, hEnd, depth, res, serosaSid, tag) {
     const P = K.wallParams(site, sp);
     const hH = hEnd - hStart;
+    const allBands = K.WALL_BANDS(serosaSid);
+    const prefix = `l2_strip_${sp}_${site}_${tag}`;
+    const cMin = K.wallLayerCoord(P, hStart + 1e-4, P.long);
+    const cMax = K.wallLayerCoord(P, hEnd - 1e-4, P.long);
+    const expected = allBands.filter((b, i) => (i === 0 ? 0 : allBands[i - 1].max) < cMax && b.max > cMin);
+    let allHit = true;
+    const cached = [];
+    for (const b of expected) {
+      const g = K.cachePeek(prefix + "_" + b.key);
+      if (g) cached.push({ key: b.key, tissue: b.tissue, sid: b.sid, geo: g });
+      else { allHit = false; break; }
+    }
+    if (allHit && cached.length) return cached;
+
     const evalDepth = Math.max(depth, 0.28);
     const zScale = depth / evalDepth;
     const halfL = len * 0.5, halfD = evalDepth * 0.5;
-    const allBands = K.WALL_BANDS(serosaSid);
-    const prefix = `l2_strip_${sp}_${site}_${tag}`;
     const f = (x, y, z) => {
       const wob = depth > 0.1 ? (S.fbm(x * 4.2 + 2, y * 4.2 + 1, z * 4.2 + 5) - 0.5) * 0.008 : 0;
       const b = S.roundBox([0, hH * 0.5, 0], [halfL, hH * 0.5, halfD], Math.min(0.018, halfD * 0.35, hH * 0.25));

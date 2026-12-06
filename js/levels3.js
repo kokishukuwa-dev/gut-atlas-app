@@ -48,6 +48,25 @@
   function getL4BlockParts(sp, site) {
     const cKey = `${sp}_${site}`;
     if (L4_BLOCK_CACHE[cKey]) return L4_BLOCK_CACHE[cKey];
+    const prefix = `l4_blk_${sp}_${site}`;
+    const expected = [
+      { key: "sub", tissue: "sub", sid: "submucosa" },
+      { key: "mm", tissue: "mm", sid: "muscularis_mucosae" },
+      { key: "brush", tissue: "brush", sid: "brush_border" },
+      { key: "epi", tissue: "epi", sid: "enterocyte" },
+      { key: "lp", tissue: "lp", sid: "lamina_propria" }
+    ];
+    let allHit = true;
+    const cached = [];
+    for (const e of expected) {
+      const g = K.cachePeek(prefix + "_" + e.key);
+      if (g) cached.push({ key: e.key, tissue: e.tissue, sid: e.sid, geo: g });
+      else { allHit = false; break; }
+    }
+    if (allHit && cached.length) {
+      L4_BLOCK_CACHE[cKey] = cached;
+      return cached;
+    }
     const human = sp === "human";
     const colon = site === "colon";
     const t = 0.13;
@@ -148,7 +167,6 @@
     raw.dispose();
 
     const out = [];
-    const prefix = `l4_blk_${sp}_${site}`;
     for (const p of pass1) {
       if (p.key !== "muc") {
         out.push({ key: p.key, tissue: p.tissue, sid: p.sid, geo: K.cache(prefix + "_" + p.key, () => p.geo) });
@@ -508,6 +526,16 @@
   function getL5BaseParts(total, Dz) {
     const key = `l5_base_${total.toFixed(2)}_${Dz.toFixed(2)}`;
     if (L5_BASE_CACHE[key]) return L5_BASE_CACHE[key];
+    const lpHit = K.cachePeek(key + "_lp");
+    const bmHit = K.cachePeek(key + "_bm");
+    if (lpHit && bmHit) {
+      const res = [
+        { key: "lp", tissue: "lp", sid: "lamina_propria", geo: lpHit },
+        { key: "bm", tissue: "bm", sid: "basement_membrane", geo: bmHit }
+      ];
+      L5_BASE_CACHE[key] = res;
+      return res;
+    }
     const w = total + 0.6, d = Dz + 0.2, hTot = 0.96;
     const box = S.roundBox([0, -hTot * 0.5, -Dz * 0.5], [w * 0.5, hTot * 0.5, d * 0.5], 0.035);
     const f = (x, y, z) => box(x, y, z) + (S.fbm(x * 2.4 + 3, y * 2.4 + 1, z * 2.4 + 2) - 0.5) * 0.010;

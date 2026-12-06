@@ -6,7 +6,7 @@ const path = require("path");
 const ROOT = path.join(__dirname, "..");
 
 // 完了済み段階（段階が進むごとに追加する: 1=L1, 2=L2, 3=L3, 4=L4, 5=L5, 6=section.js含む全体）
-const COMPLETED_STAGES = [1, 2, 3, 4, 5];
+const COMPLETED_STAGES = [1, 2, 3, 4, 5, 6];
 
 const FORBIDDEN_RE = [
   { name: "THREE.*Geometry", re: /new\s+THREE\.(?:Tube|Lathe|Extrude|Box|Cylinder|Sphere|Capsule|Torus)Geometry\b/g },
@@ -92,7 +92,8 @@ const TARGETS = [
   { stage: 3, label: "L3 (buildL3)", file: "js/levels2.js", start: null, end: null },
   { stage: 4, label: "L4 (buildL4)", file: "js/levels3.js", start: "function buildL4", end: "function buildL5" },
   { stage: 5, label: "L5 (buildL5)", file: "js/levels3.js", start: "function buildL5", end: null },
-  { stage: 6, label: "section.js", file: "js/section.js", start: null, end: null }
+  { stage: 6, label: "section.js", file: "js/section.js", start: null, end: null },
+  { stage: 6, label: "kit.js", file: "js/kit.js", start: null, end: null }
 ];
 
 let fail = 0;

@@ -45,13 +45,25 @@
   function getL3WallParts(sp, site) {
     const cKey = `${sp}_${site}`;
     if (L3_WALL_CACHE[cKey]) return L3_WALL_CACHE[cKey];
+    const bands = K.WALL_BANDS("serosa");
+    const prefix = `l3_wall_${sp}_${site}`;
+    let allHit = true;
+    const cached = [];
+    for (const b of bands) {
+      const g = K.cachePeek(prefix + "_" + b.key);
+      if (g) cached.push({ key: b.key, tissue: b.tissue, sid: b.sid, geo: g });
+      else { allHit = false; break; }
+    }
+    if (allHit && cached.length) {
+      L3_WALL_CACHE[cKey] = cached;
+      return cached;
+    }
+
     const P = K.wallParams(site, sp);
     const R0 = 1.3, Lz = 1.45;
     const a0 = THREE.MathUtils.degToRad(208), a1 = THREE.MathUtils.degToRad(332);
     const n0x = Math.sin(a0), n0y = -Math.cos(a0);
     const n1x = -Math.sin(a1), n1y = Math.cos(a1);
-    const bands = K.WALL_BANDS("serosa");
-    const prefix = `l3_wall_${sp}_${site}`;
 
     const f = (x, y, z) => {
       const r = Math.hypot(x, y);
