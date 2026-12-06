@@ -1,7 +1,7 @@
 // 腸管アトラス：描画・カメラ・階層の切り替え・画面の部品
 (function () {
   "use strict";
-  const A = window.GutApp, K = window.GutKit, LV = window.GutLevels;
+  const A = window.GutApp, K = window.GutKit, LV = window.GutLevels, BK = window.GutBaked;
   const canvas = document.getElementById("gl");
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -123,19 +123,34 @@
   }
 
   // ===== 階層の移動 =====
+  let pendingNav = 0, pendingLoad = 0;
   function goLevel(i) {
     i = Math.max(0, Math.min(4, i));
     if (trans || i === state.level) return;
     const from = levels[state.level];
-    let to;
-    try { to = ensure(i); } catch (err) { console.error(err); showLoader(true, "組み立てに失敗しました"); return; }
-    const dir = i > state.level ? 1 : -1;
-    state.level = i; state.sel = null;
-    presetCam(to, true); to.group.visible = true; applyColors(to); setOpacity(to, 0);
-    trans = { from, to, dir, t: 0 };
-    if (dir > 0 && from && from.zoomSpot) { const sp = from.zoomSpot; focusRing.position.set(sp[0], sp[1], sp[2]); focusRing.visible = true; } else focusRing.visible = false;
-    buildLabels(); renderPanel(); renderCutHud(); syncNav();
-    const th = document.getElementById("th" + i); if (th && !th.classList.contains("ready")) thumb(i);
+    const run = () => {
+      let to;
+      try { to = ensure(i); } catch (err) { console.error(err); showLoader(true, "組み立てに失敗しました"); return; }
+      const dir = i > state.level ? 1 : -1;
+      state.level = i; state.sel = null;
+      presetCam(to, true); to.group.visible = true; applyColors(to); setOpacity(to, 0);
+      trans = { from, to, dir, t: 0 };
+      if (dir > 0 && from && from.zoomSpot) { const sp = from.zoomSpot; focusRing.position.set(sp[0], sp[1], sp[2]); focusRing.visible = true; } else focusRing.visible = false;
+      buildLabels(); renderPanel(); renderCutHud(); syncNav();
+      const th = document.getElementById("th" + i); if (th && !th.classList.contains("ready")) thumb(i);
+    };
+    if (BK && !BK.isReadyFor(i, state.species, state.site, cutEff())) {
+      const navSeq = ++pendingNav;
+      pendingLoad++;
+      showLoader(true, `L${i + 1} を読み込み中…`);
+      BK.ensureFor(i, state.species, state.site, cutEff()).then(() => {
+        pendingLoad = Math.max(0, pendingLoad - 1);
+        if (navSeq !== pendingNav || trans) { showLoader(false); return; }
+        run(); showLoader(false);
+      });
+    } else {
+      run();
+    }
   }
   function stepTransition(dt) {
     if (!trans) return;
@@ -415,19 +430,41 @@
   }
   function rebuildCurrent() {
     if (trans) return;
-    try {
-      const L = ensure(state.level);
-      levels.forEach((o, i) => { if (o && i !== state.level) o.group.visible = false; });
-      L.group.visible = true; applyColors(L); setOpacity(L, 1);
-      state.sel = null; buildLabels(); renderPanel(); renderCutHud(); syncNav(); thumb(state.level);
-      // ほかの階層は裏で組み直す
-      scheduleIdle(() => rebuildOthers(0));
-    } catch (err) { console.error(err); showLoader(true, "組み立てに失敗しました"); }
+    const doRebuild = () => {
+      try {
+        const L = ensure(state.level);
+        levels.forEach((o, i) => { if (o && i !== state.level) o.group.visible = false; });
+        L.group.visible = true; applyColors(L); setOpacity(L, 1);
+        state.sel = null; buildLabels(); renderPanel(); renderCutHud(); syncNav(); thumb(state.level);
+        scheduleIdle(() => rebuildOthers(0));
+      } catch (err) { console.error(err); showLoader(true, "組み立てに失敗しました"); }
+    };
+    if (BK && !BK.isReadyFor(state.level, state.species, state.site, cutEff())) {
+      const navSeq = ++pendingNav;
+      pendingLoad++;
+      showLoader(true, "読み込み中…");
+      BK.ensureFor(state.level, state.species, state.site, cutEff()).then(() => {
+        pendingLoad = Math.max(0, pendingLoad - 1);
+        if (navSeq !== pendingNav || trans) { showLoader(false); return; }
+        doRebuild(); showLoader(false);
+      });
+    } else {
+      doRebuild();
+    }
   }
   function rebuildOthers(i) {
     if (i > 4) return;
     if (i === state.level || (levels[i] && levels[i].key === keyOf(i))) { rebuildOthers(i + 1); return; }
-    scheduleIdle(() => { if (trans) { setTimeout(() => rebuildOthers(i), 150); return; } try { ensure(i); applyColors(levels[i]); thumb(i); } catch (err) { console.error(err); } rebuildOthers(i + 1); });
+    scheduleIdle(() => {
+      if (trans) { setTimeout(() => rebuildOthers(i), 150); return; }
+      const snapId = keyOf(i);
+      const loadP = BK ? BK.ensureFor(i, state.species, state.site, cutEff()) : Promise.resolve();
+      loadP.then(() => {
+        if (trans || keyOf(i) !== snapId) { setTimeout(() => rebuildOthers(i), 150); return; }
+        try { ensure(i); applyColors(levels[i]); thumb(i); } catch (err) { console.error(err); }
+        rebuildOthers(i + 1);
+      });
+    });
   }
   const segClick = (id, prop) => document.querySelectorAll(`#${id} button`).forEach((b) => b.addEventListener("click", () => { if (state[prop] === b.dataset.v || trans) return; state[prop] = b.dataset.v; rebuildCurrent(); }));
   segClick("species", "species"); segClick("site", "site"); segClick("cut", "cut");
@@ -517,18 +554,25 @@
     if (i >= 5) { window.__gut.allBuiltMs = Math.round(performance.now()); return; }
     scheduleIdle(() => {
       if (trans) { setTimeout(() => buildRemaining(i), 120); return; }
-      try { ensure(i); applyColors(levels[i]); thumb(i); } catch (err) { console.error(err); }
-      buildRemaining(i + 1);
+      const snapKey = keyOf(i);
+      const loadP = BK ? BK.ensureFor(i, state.species, state.site, cutEff()) : Promise.resolve();
+      loadP.then(() => {
+        if (trans || keyOf(i) !== snapKey) { setTimeout(() => buildRemaining(i), 120); return; }
+        try { ensure(i); applyColors(levels[i]); thumb(i); } catch (err) { console.error(err); }
+        buildRemaining(i + 1);
+      });
     });
   }
-  function boot() {
+  function finishBoot(tBakedStart) {
     try {
+      const tBakedDone = performance.now();
       const L = ensure(0);
       L.group.visible = true; presetCam(L, true); state.level = 0;
       renderCards(); renderPanel(); renderCutHud(); syncNav(); buildLabels(true); resize();
       camera.position.set(cam.target.x + cam.dist * Math.sin(cam.yaw) * Math.cos(cam.pitch), cam.target.y + cam.dist * Math.sin(cam.pitch), cam.target.z + cam.dist * Math.cos(cam.yaw) * Math.cos(cam.pitch));
       camera.lookAt(cam.target); renderer.render(scene, camera); placeLabels();
       showLoader(false);
+      window.__gut.bakedMs = Math.round(tBakedDone - tBakedStart);
       window.__gut.bootMs = Math.round(performance.now());
       last = performance.now();
       requestAnimationFrame(frame);
@@ -536,6 +580,14 @@
       setTimeout(() => { const okHost = location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1"; if ("serviceWorker" in navigator && okHost) navigator.serviceWorker.register("sw.js").catch(() => {}); }, 1500);
     } catch (err) { console.error(err); showLoader(true, "組み立てに失敗しました：" + err.message); }
   }
-  window.__gut = { state, levels, goLevel, select, setDrawer, resize, camera, renderer, bootMs: 0, allBuiltMs: 0, buildMs, toggleColor, rebuildCurrent, isTransitioning: () => !!trans };
+  function boot() {
+    const tBakedStart = performance.now();
+    if (BK) {
+      BK.loadChunk("l1_default").then(() => finishBoot(tBakedStart));
+    } else {
+      finishBoot(tBakedStart);
+    }
+  }
+  window.__gut = { state, levels, goLevel, select, setDrawer, resize, camera, renderer, bootMs: 0, bakedMs: 0, allBuiltMs: 0, buildMs, toggleColor, rebuildCurrent, isTransitioning: () => !!trans || pendingLoad > 0 };
   boot();
 })();
