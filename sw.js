@@ -1,4 +1,4 @@
-const CACHE_NAME = "gut-atlas-v2";
+const CACHE_NAME = "gut-atlas-v3";
 const CORE_FILES = [
   "./", "./index.html", "./manifest.json",
   "./js/three.min.js", "./js/sdf.js", "./js/refs.js", "./js/data.js", "./js/kit.js", "./js/section.js",
