@@ -138,4 +138,8 @@
     isReadyFor,
     ensureFor
   };
+  // 起動直後の L1 用チャンクをスクリプト読み込み段階で先行取得（file:// では行わない）
+  if (typeof location !== "undefined" && /^https?:/.test(location.protocol)) {
+    loadChunk("l1_default");
+  }
 })();
