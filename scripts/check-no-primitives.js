@@ -6,7 +6,7 @@ const path = require("path");
 const ROOT = path.join(__dirname, "..");
 
 // 完了済み段階（段階が進むごとに追加する: 1=L1, 2=L2, 3=L3, 4=L4, 5=L5, 6=section.js含む全体）
-const COMPLETED_STAGES = [1];
+const COMPLETED_STAGES = [1, 2, 3, 4, 5];
 
 const FORBIDDEN_RE = [
   { name: "THREE.*Geometry", re: /new\s+THREE\.(?:Tube|Lathe|Extrude|Box|Cylinder|Sphere|Capsule|Torus)Geometry\b/g },

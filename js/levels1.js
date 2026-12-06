@@ -680,178 +680,611 @@
     };
   };
 
-  // ===================== L2 切り方 =====================
+  // ===================== L2 切り方（すべてSDF）=====================
+  function l2TaeniaLong(P, a) {
+    return P.taenia ? P.long * (0.38 + 2.15 * Math.pow(Math.max(0, Math.cos(3 * a)), 6)) : P.long;
+  }
+  function l2TaeniaBump(P, a) {
+    return P.taenia ? 0.036 * Math.pow(Math.max(0, Math.cos(3 * a)), 6) : 0;
+  }
+  // 2D点(x,y)からアルキメデス渦巻きの帯 r∈[R(θ), R(θ)+hTop], θ∈[0, thetaMax] への連続符号付き距離と層深さ h
+  function evalSpiralRibbon(x, y, rho0, pitch, thetaMax, hTop) {
+    const r = Math.hypot(x, y);
+    let phi = Math.atan2(y, x);
+    if (phi < 0) phi += Math.PI * 2;
+    const inv2Pi = 1 / (Math.PI * 2);
+    const k0 = Math.round((r - rho0) / pitch - phi * inv2Pi);
+    let bestD = 1e9, bestH = 0;
+    const segDist = (thEnd) => {
+      const Re = rho0 + pitch * thEnd * inv2Pi;
+      const cs = Math.cos(thEnd), sn = Math.sin(thEnd);
+      const proj = x * cs + y * sn;
+      const perp = -x * sn + y * cs;
+      const cl = Math.max(Re, Math.min(Re + hTop, proj));
+      return { d: Math.hypot(proj - cl, perp), h: proj - Re };
+    };
+    for (let k = k0 - 1; k <= k0 + 1; k++) {
+      const th = k * Math.PI * 2 + phi;
+      let d, h;
+      if (th < 0) {
+        const s = segDist(0); d = s.d; h = s.h;
+      } else if (th > thetaMax) {
+        const s = segDist(thetaMax); d = s.d; h = s.h;
+      } else {
+        const Rk = rho0 + pitch * th * inv2Pi;
+        h = r - Rk;
+        const dBand = Math.abs(h - hTop * 0.5) - hTop * 0.5;
+        const dEnd = Math.max(-th * Rk, (th - thetaMax) * Rk);
+        d = Math.max(dBand, dEnd);
+      }
+      if (d < bestD) { bestD = d; bestH = h; }
+    }
+    return { d: bestD, h: bestH };
+  }
+  // 渦巻き上のパラメータ点・法線
+  function spiralPt(rho0, pitch, th, h) {
+    const inv2Pi = 1 / (Math.PI * 2);
+    const R = rho0 + pitch * th * inv2Pi;
+    const cs = Math.cos(th), sn = Math.sin(th);
+    return { x: (R + h) * cs, y: (R + h) * sn, nx: cs, ny: sn, R };
+  }
+
+  // 薄い切片メッシュ用に Z を十分な厚みでSDF生成してから目標厚みへ圧縮するヘルパー
+  function scaleGeoZ(geo, factor) {
+    if (Math.abs(factor - 1) < 1e-4) return geo;
+    const p = geo.attributes.position.array, n = geo.attributes.normal.array;
+    const invF = 1 / factor;
+    for (let i = 0; i < p.length; i += 3) {
+      p[i + 2] *= factor;
+      const nx = n[i], ny = n[i + 1], nz = n[i + 2] * invF;
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      n[i] = nx / nl; n[i + 1] = ny / nl; n[i + 2] = nz / nl;
+    }
+    geo.computeBoundingSphere();
+    return geo;
+  }
+
+  // L2用 SDF 腸管壁の筒（full / half / biopsy）を層ごとに厳密分割してキャッシュ
+  function getL2TubeLayers(sp, site, kind, len) {
+    const P = K.wallParams(site, sp);
+    const R0 = 1.15, rRef = R0 - P.hTop;
+    const bands = K.WALL_BANDS("specimen");
+    const prefix = `l2_tube_${sp}_${site}_${kind}_${len.toFixed(2)}`;
+    let allHit = true;
+    const cached = [];
+    for (const b of bands) {
+      const g = K.cachePeek ? K.cachePeek(prefix + "_" + b.key) : null;
+      if (g) cached.push({ key: b.key, tissue: b.tissue, sid: b.sid, geo: g });
+      else { allHit = false; break; }
+    }
+    if (allHit && cached.length) return cached;
+
+    const evalLen = Math.max(len, 0.30);
+    const zScale = len / evalLen;
+    const halfL = evalLen * 0.5;
+    const s1 = Math.sin(0.1 * Math.PI), c1 = Math.cos(0.1 * Math.PI);
+    const f = (x, y, z) => {
+      const r = Math.hypot(x, y);
+      const a = Math.atan2(y, x);
+      const lT = l2TaeniaLong(P, a);
+      const bump = l2TaeniaBump(P, a);
+      const off = lT - P.long;
+      const wob = len > 0.15 ? (S.fbm(x * 2.8 + 2.1, y * 2.8 + 4.3, z * 2.8 + 1.5) - 0.5) * 0.010 : 0;
+      const rOut = R0 + bump + wob;
+      const rIn = rRef - off + (P.villi || len < 0.15 ? 0 : 0.010 * Math.sin(a * 24) * Math.sin(z * 22));
+      const dR = Math.max(r - rOut, rIn - r);
+      const dZ = Math.abs(z) - halfL;
+      let d = S.smax(dR, dZ, 0.018);
+      if (kind === "half") d = S.smax(d, -y, 0.016);
+      else if (kind === "biopsy") {
+        const dCut = Math.min(-x * s1 + y * c1, x * s1 + y * c1);
+        d = S.smax(d, dCut, 0.018);
+      }
+      return d;
+    };
+    const rMax = R0 + (P.taenia ? 0.06 : 0.03) + 0.06;
+    const bmin = kind === "half" ? [-rMax, -0.06, -halfL - 0.06] : [-rMax, -rMax, -halfL - 0.06];
+    const bmax = [rMax, rMax, halfL + 0.06];
+    const res = kind === "full" ? 66 : 72;
+    const raw = S.mesh(f, bmin, bmax, res, {
+      color: K.aoTint(3.2, 0.08), ao: f, aoDist: 0.24, aoMin: 0.54, skipInterior: true
+    });
+    scaleGeoZ(raw, zScale);
+    const parts = K.splitByBands(raw, (x, y) => {
+      const a = Math.atan2(y, x);
+      const r = Math.hypot(x, y);
+      return K.wallLayerCoord(P, R0 + l2TaeniaBump(P, a) - r, l2TaeniaLong(P, a));
+    }, bands);
+    raw.dispose();
+    return parts.map((p) => ({
+      key: p.key, tissue: p.tissue, sid: p.sid,
+      geo: K.cache(prefix + "_" + p.key, () => p.geo)
+    }));
+  }
+
+  // L2用 SDF スイスロール本体・切片
+  function getL2SpiralLayers(sp, site, depth, res, serosaSid, tag) {
+    const P = K.wallParams(site, sp);
+    const rho0 = 0.20;
+    const pitch = (P.hMax + 0.07) * 1.24;
+    const thetaMax = Math.PI * 2 * 2.20;
+    const evalDepth = Math.max(depth, 0.42);
+    const zScale = depth / evalDepth;
+    const halfD = evalDepth * 0.5;
+    const bands = K.WALL_BANDS(serosaSid);
+    const prefix = `l2_spiral_${sp}_${site}_${tag}`;
+    const rMax = rho0 + pitch * (thetaMax / (Math.PI * 2)) + P.hTop + 0.14;
+    const f = (x, y, z) => {
+      const spR = evalSpiralRibbon(x, y, rho0, pitch, thetaMax, P.hTop);
+      const wob = depth > 0.1 ? (S.fbm(x * 3.5 + 1.2, y * 3.5 + 3.4, z * 3.5 + 2.1) - 0.5) * 0.008 : 0;
+      return S.smax(spR.d + wob, Math.abs(z) - halfD, 0.022);
+    };
+    const raw = S.mesh(f, [-rMax, -rMax, -halfD - 0.08], [rMax, rMax, halfD + 0.08], res, {
+      color: K.aoTint(3.4, 0.07), ao: f, aoDist: 0.24, aoMin: 0.58
+    });
+    scaleGeoZ(raw, zScale);
+    const parts = K.splitByBands(raw, (x, y) => {
+      const spR = evalSpiralRibbon(x, y, rho0, pitch, thetaMax, P.hTop);
+      return K.wallLayerCoord(P, spR.h, P.long);
+    }, bands);
+    raw.dispose();
+    return {
+      rho0, pitch, thetaMax,
+      parts: parts.map((p) => ({
+        key: p.key, tissue: p.tissue, sid: p.sid,
+        geo: K.cache(prefix + "_" + p.key, () => p.geo)
+      }))
+    };
+  }
+
+  // L2用 SDF 直線帯（縦切り切片・開いた腸・生検小片）
+  function getL2StripLayers(sp, site, len, hStart, hEnd, depth, res, serosaSid, tag) {
+    const P = K.wallParams(site, sp);
+    const hH = hEnd - hStart;
+    const evalDepth = Math.max(depth, 0.28);
+    const zScale = depth / evalDepth;
+    const halfL = len * 0.5, halfD = evalDepth * 0.5;
+    const allBands = K.WALL_BANDS(serosaSid);
+    const prefix = `l2_strip_${sp}_${site}_${tag}`;
+    const f = (x, y, z) => {
+      const wob = depth > 0.1 ? (S.fbm(x * 4.2 + 2, y * 4.2 + 1, z * 4.2 + 5) - 0.5) * 0.008 : 0;
+      const b = S.roundBox([0, hH * 0.5, 0], [halfL, hH * 0.5, halfD], Math.min(0.018, halfD * 0.35, hH * 0.25));
+      return b(x, y, z) + wob;
+    };
+    const pad = 0.06;
+    const raw = S.mesh(f, [-halfL - pad, -pad, -halfD - pad], [halfL + pad, hH + pad, halfD + pad], res, {
+      color: K.aoTint(3.6, 0.07), ao: f, aoDist: 0.20, aoMin: 0.60
+    });
+    scaleGeoZ(raw, zScale);
+    const parts = K.splitByBands(raw, (x, y) => K.wallLayerCoord(P, hStart + y, P.long), allBands);
+    raw.dispose();
+    return parts.map((p) => ({
+      key: p.key, tissue: p.tissue, sid: p.sid,
+      geo: K.cache(prefix + "_" + p.key, () => p.geo)
+    }));
+  }
+
+  const L2_META_CACHE = {};
+
   L[1] = function buildL2(sp, site, cut) {
     const B = new K.Builder();
     K.seed(21);
     const human = sp === "human";
     const P = K.wallParams(site, sp);
     if (cut === "roll" && human) cut = "biopsy";
-    const R0 = 1.15;                      // 漿膜の半径
-    const rRef = R0 - P.hTop;             // 絨毛の根元の半径
-    const circ = 2 * Math.PI * rRef;
-    const foldFn = P.plicae ? (u) => { const ph = (u / circ) * 6 % 1; const d = Math.min(ph, 1 - ph); return d < 0.12 ? 0.2 * Math.cos(d / 0.12 * Math.PI / 2) ** 2 : 0; } : null;
+    const R0 = 1.15;
+    const rRef = R0 - P.hTop;
     const tubeLen = 2.6;
     const groupSpec = new THREE.Group(); B.group.add(groupSpec);
     const slideG = new THREE.Group(); B.group.add(slideG);
 
-    // ---- 管の外側の層（帯）を扇形の筒にして伸ばす ----
-    const layerRadii = () => {
-      const r = (h) => R0 - h;
-      return [
-        ["serosa", r(0), r(P.serosa), "serosa"], ["long", r(P.serosa), r(P.serosa + P.long), "longitudinal_muscle"],
-        ["circ", r(P.serosa + P.long), r(P.hSub0), "circular_muscle"], ["sub", r(P.hSub0), r(P.hMm0), "submucosa"],
-        ["mm", r(P.hMm0), r(P.hMuc0), "muscularis_mucosae"], ["lp", r(P.hMuc0), r(P.hTop - P.epi), "lamina_propria"], ["epi", r(P.hTop - P.epi), r(P.hTop), "epithelium"]
-      ];
+    const addBandParts = (parts, parent, kind, sidOverride) => {
+      for (const p of parts) {
+        const m = new THREE.Mesh(p.geo, K.mat(p.tissue, kind || "wet", { vertexColors: true }));
+        m.castShadow = true; m.receiveShadow = true;
+        const sid = sidOverride !== undefined ? sidOverride : p.sid;
+        if (sid) { m.userData.sid = sid; B.pick.push(m); }
+        parent.add(m);
+      }
     };
-    function tubePiece(a0, a1, z0, z1, parent) {
-      const g = new THREE.Group();
-      layerRadii().forEach(([tis, ro, ri, sid]) => {
-        const shape = (a1 - a0 >= Math.PI * 2 - 1e-6) ? K.ringShape(ri, ro) : K.sectorShape(ri, ro, a0, a1);
-        const geo = K.extrude(shape, z1 - z0, 0, 48); geo.translate(0, 0, z0);
-        const m = new THREE.Mesh(geo, K.mat(tis, "wet")); m.castShadow = true; m.receiveShadow = true; m.userData.sid = sid; B.pick.push(m);
-        g.add(m);
-      });
-      // 内側の絨毛（指）を並べる
+
+    // 内腔の絨毛または陰窩開口を並べる（すべてSDF）
+    function addTubeInnerDetail(a0, a1, z0, z1, parent) {
       if (P.villi) {
         const mats = [];
-        const nA = Math.round((a1 - a0) * rRef / P.vGap), nZ = Math.max(2, Math.round((z1 - z0) / P.vGap));
+        const nA = Math.max(4, Math.round((a1 - a0) * rRef / P.vGap));
+        const nZ = Math.max(2, Math.round((z1 - z0) / P.vGap));
         for (let i = 0; i < nA; i++) for (let j = 0; j < nZ; j++) {
-          const a = a0 + (i + 0.5) / nA * (a1 - a0) + (j % 2) * 0.5 / nA * (a1 - a0) * 0.0;
+          const a = a0 + (i + 0.5) / nA * (a1 - a0);
           const z = z0 + (j + 0.5) / nZ * (z1 - z0);
+          const r = rRef + 0.02;
           const n = [-Math.cos(a), -Math.sin(a), 0];
-          mats.push(K.Mdir([rRef * Math.cos(a), rRef * Math.sin(a), z], n, P.vLeaf ? [1.25, 1, 0.75] : 1, K.rand() * 3));
+          mats.push(K.Mdir([r * Math.cos(a), r * Math.sin(a), z], n, 1, K.rand() * 3));
         }
-        const im = new THREE.InstancedMesh(K.finger(P.vL, P.vW, 0.2, 10), K.mat("epi", "wet"), mats.length);
-        mats.forEach((m, i) => im.setMatrixAt(i, m)); im.castShadow = true; im.receiveShadow = true; im.userData.sid = "villus"; B.pick.push(im);
-        g.add(im);
+        const vg = K.sdfVillus(P.vL, P.vW, P.vLeaf, false, 18);
+        const im = new THREE.InstancedMesh(vg, K.mat("epi", "wet", { vertexColors: true }), mats.length);
+        mats.forEach((m, i) => im.setMatrixAt(i, m));
+        im.castShadow = true; im.receiveShadow = true; im.userData.sid = "villus"; B.pick.push(im);
+        parent.add(im);
+      } else {
+        const mats = [];
+        const nA = Math.max(6, Math.round((a1 - a0) * rRef / (P.cGap * 1.35)));
+        const nZ = Math.max(3, Math.round((z1 - z0) / (P.cGap * 1.35)));
+        for (let i = 0; i < nA; i++) for (let j = 0; j < nZ; j++) {
+          const a = a0 + (i + 0.5 + (j % 2) * 0.4) / nA * (a1 - a0);
+          if (a >= a1 - 0.05) continue;
+          const z = z0 + (j + 0.5) / nZ * (z1 - z0);
+          const off = l2TaeniaLong(P, a) - P.long;
+          const r = rRef - off + 0.004;
+          mats.push(K.Mdir([r * Math.cos(a), r * Math.sin(a), z], [-Math.cos(a), -Math.sin(a), 0], 1));
+        }
+        const cg = K.sdfEllipsoid(P.cW * 0.58, 0.012, P.cW * 0.58, 12);
+        const im = new THREE.InstancedMesh(cg, K.mat("crypt_lumen", "soft", { vertexColors: true }), mats.length);
+        mats.forEach((m, i) => im.setMatrixAt(i, m));
+        im.receiveShadow = true; im.userData.sid = "crypt"; B.pick.push(im);
+        parent.add(im);
       }
+    }
+
+    function addTubePiece(kind, a0, a1, len, zCenter, parent, rotZ) {
+      const g = new THREE.Group();
+      const parts = getL2TubeLayers(sp, site, kind, len);
+      addBandParts(parts, g, "wet");
+      addTubeInnerDetail(a0, a1, -len * 0.5 + 0.04, len * 0.5 - 0.04, g);
+      g.position.z = zCenter;
+      if (rotZ) g.rotation.z = rotZ;
       parent.add(g);
       return g;
     }
-    // ---- 切片（2Dの断面を薄い板に）----
-    function sectionFrom(E, map, len, full, scale) {
-      const shapes = K.elementsToShapes(E, map, len, { full });
-      const g = K.shapesToGroup(B, shapes, 0.03, 0.002);
-      g.scale.setScalar(scale || 1);
-      return g;
-    }
-    // スライドガラス
-    const slide = new THREE.Mesh(new THREE.BoxGeometry(2.9, 0.05, 1.5), K.matFixed(0xdfeff2, "glass", { opacity: 0.42 }));
-    slide.position.set(0, -0.025, 0); slideG.add(slide);
-    const frost = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.052, 1.5), K.matFixed(0xf7f4ee, "soft"));
-    frost.position.set(-1.07, -0.024, 0); slideG.add(frost);
+
+    // ---- スライドガラス（SDF丸角ガラス板）----
+    const slide = new THREE.Mesh(K.sdfRoundBox(2.9, 0.048, 1.5, 0.014, 26), K.matFixed(0xdfeff2, "glass", { opacity: 0.42 }));
+    slide.position.set(0, -0.024, 0); slideG.add(slide);
+    const frost = new THREE.Mesh(K.sdfRoundBox(0.75, 0.054, 1.5, 0.014, 22), K.matFixed(0xf7f4ee, "soft", { vertexColors: true }));
+    frost.position.set(-1.07, -0.021, 0); slideG.add(frost);
     slideG.position.set(2.55, -0.9, 0.35); slideG.rotation.set(0.18, -0.35, 0);
-    const putOnSlide = (sec, w, h) => {
-      // 断面は xy 平面。スライドの上で上向きに寝かせる
+
+    const putOnSlide = (sec) => {
       const holder = new THREE.Group(); holder.add(sec);
       sec.rotation.x = -Math.PI / 2;
-      holder.position.set(0.32, 0.005, 0);
+      holder.position.set(0.32, 0.016, 0);
       slideG.add(holder);
       B.add(holder, "section_view");
       return holder;
     };
+
+    // 切断面を示す半透明の板（設計書例外のPlane）
     const bladeMat = K.matFixed(0x9fc7e6, "glass", { opacity: 0.32, side: THREE.DoubleSide });
-    const blade = (w, h, pos, rot) => { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.012), bladeMat); m.position.set(pos[0], pos[1], pos[2]); m.rotation.set(rot[0], rot[1], rot[2]); m.renderOrder = 4; B.add(m, "cut_plane"); return m; };
+    const blade = (w, h, pos, rot) => {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), bladeMat);
+      m.position.set(pos[0], pos[1], pos[2]); m.rotation.set(rot[0], rot[1], rot[2]);
+      m.renderOrder = 4; B.add(m, "cut_plane"); return m;
+    };
+
+    // スライド上の切片を装飾する小さなSDF絨毛・陰窩・パイエル板・ブルンネル腺
+    const flatVilGeo = P.villi ? K.sdfVillus(P.vL, P.vW, false, false, 16) : null;
+    const flatCryptGeo = !P.villi ? K.sdfCapsule(P.cW * 0.48, P.cD * 0.42, 12) : null;
+    const flatFolGeo = P.peyer ? K.sdfEllipsoid(0.14, 0.11, 0.024, 16) : null;
+    const flatGcGeo = P.peyer ? K.sdfEllipsoid(0.068, 0.055, 0.027, 14) : null;
+    const flatFaeGeo = P.peyer ? K.sdfDome(0.17, 0.11, 0.024, false, 16) : null;
+    const flatBrunGeo = P.brunner ? K.sdfEllipsoid(0.042, 0.026, 0.022, 12) : null;
 
     let labelSec = [0, 0, 0], labelSpec = [0, 0, 0], labelBlade = [0, 0, 0];
     const specimenRoot = new THREE.Group(); groupSpec.add(specimenRoot);
     specimenRoot.position.set(-1.7, 0.1, 0);
 
     if (cut === "trans") {
-      // 管を横に寝かせ、ひと切れ抜き取る
+      const halfLen = tubeLen * 0.5 - 0.12;
       const axis = new THREE.Group(); axis.rotation.y = Math.PI / 2; specimenRoot.add(axis);
-      tubePiece(0, Math.PI * 2, -tubeLen / 2, -0.12, axis);
-      tubePiece(0, Math.PI * 2, 0.12, tubeLen / 2, axis);
+      addTubePiece("full", 0, Math.PI * 2, halfLen, -(0.12 + halfLen * 0.5), axis, 0);
+      addTubePiece("full", 0, Math.PI * 2, halfLen, (0.12 + halfLen * 0.5), axis, 0);
       const bl = blade(2.9, 2.9, [0, 0, 0], [0, 0, 0]); axis.add(bl);
-      // 抜き取った切片は輪（絨毛は放射状）
-      const E = K.wallElements(P, circ, { fold: foldFn || undefined, peyerCount: P.peyer ? 1 : 0, peyerAt: [0.12] });
-      const sec = sectionFrom(E, K.mapPolar(R0, rRef, -Math.PI / 2), circ, true, 0.55);
+
+      // 輪切り切片（スライド上：薄いSDF輪＋放射状SDF絨毛・陰窩・パイエル板）
+      const sec = new THREE.Group();
+      const ringKey = `l2_sec_trans_${sp}_${site}`;
+      const ringParts = L2_META_CACHE[ringKey] || (L2_META_CACHE[ringKey] = getL2TubeLayers(sp, site, "full", 0.042));
+      addBandParts(ringParts, sec, "clay", "section_view");
+      const ppA = -Math.PI * 0.25;
+      if (P.villi) {
+        const nV = Math.round(2 * Math.PI * rRef / P.vGap);
+        const mats = [];
+        for (let i = 0; i < nV; i++) {
+          const a = (i / nV) * Math.PI * 2;
+          if (P.peyer && Math.abs(Math.atan2(Math.sin(a - ppA), Math.cos(a - ppA))) < 0.36) continue;
+          const r = rRef + 0.015;
+          mats.push(K.Mdir([r * Math.cos(a), r * Math.sin(a), 0], [-Math.cos(a), -Math.sin(a), 0], [1, 0.92 + 0.10 * Math.sin(i * 2.3), 0.26]));
+        }
+        const im = new THREE.InstancedMesh(flatVilGeo, K.mat("epi", "clay", { vertexColors: true }), mats.length);
+        mats.forEach((m, i) => im.setMatrixAt(i, m)); sec.add(im);
+      } else {
+        const nC = Math.round(2 * Math.PI * rRef / (P.cGap * 1.15));
+        const mats = [];
+        for (let i = 0; i < nC; i++) {
+          const a = (i / nC) * Math.PI * 2;
+          const off = l2TaeniaLong(P, a) - P.long;
+          const r = rRef - off + P.cD * 0.45;
+          mats.push(K.Mdir([r * Math.cos(a), r * Math.sin(a), 0.008], [-Math.cos(a), -Math.sin(a), 0], [1, 1, 0.32]));
+        }
+        const im = new THREE.InstancedMesh(flatCryptGeo, K.mat("crypt_lumen", "clay", { vertexColors: true }), mats.length);
+        mats.forEach((m, i) => im.setMatrixAt(i, m)); sec.add(im);
+      }
+      if (P.peyer) {
+        const rFol = R0 - (P.hMuc0 + 0.04);
+        const nrm = [-Math.cos(ppA), -Math.sin(ppA), 0];
+        const mFol = new THREE.Mesh(flatFolGeo, K.mat("follicle", "clay", { vertexColors: true }));
+        mFol.applyMatrix4(K.Mdir([rFol * Math.cos(ppA), rFol * Math.sin(ppA), 0.006], nrm, 1)); sec.add(mFol);
+        const mGc = new THREE.Mesh(flatGcGeo, K.mat("gc", "clay", { vertexColors: true }));
+        mGc.applyMatrix4(K.Mdir([(rFol - 0.01) * Math.cos(ppA), (rFol - 0.01) * Math.sin(ppA), 0.009], nrm, 1)); sec.add(mGc);
+        const mFae = new THREE.Mesh(flatFaeGeo, K.mat("fae", "clay", { vertexColors: true }));
+        mFae.applyMatrix4(K.Mdir([(rRef + 0.01) * Math.cos(ppA), (rRef + 0.01) * Math.sin(ppA), 0.006], nrm, 1)); sec.add(mFae);
+      }
+      if (P.brunner) {
+        const rBr = R0 - (P.hSub0 + P.sub * 0.5);
+        const mats = [];
+        for (let i = 0; i < 18; i++) {
+          const a = (i / 18) * Math.PI * 2;
+          mats.push(K.Mdir([rBr * Math.cos(a), rBr * Math.sin(a), 0.007], [-Math.cos(a), -Math.sin(a), 0], 1));
+        }
+        const im = new THREE.InstancedMesh(flatBrunGeo, K.mat("brunner", "clay", { vertexColors: true }), mats.length);
+        mats.forEach((m, i) => im.setMatrixAt(i, m)); sec.add(im);
+      }
+      sec.scale.setScalar(0.55);
       putOnSlide(sec);
       labelSec = [2.9, -0.82, 0.4]; labelSpec = [-1.7, 1.25, 0]; labelBlade = [-1.7, 1.55, 0.0];
       let tt = 0; B.onUpdate((t, dt) => { tt += dt; bl.position.y = Math.sin(tt * 1.2) * 0.12; });
     } else if (cut === "long") {
-      // 管を長軸に沿って半分に切り、上半分を開く
+      // 縦切り：半割チューブを2つ使い、上半分をヒンジで開く
       const axis = new THREE.Group(); axis.rotation.y = Math.PI / 2; specimenRoot.add(axis);
-      tubePiece(Math.PI, Math.PI * 2, -tubeLen / 2, tubeLen / 2, axis);           // 下半分
-      const upper = new THREE.Group(); axis.add(upper);
-      const up = tubePiece(0, Math.PI, -tubeLen / 2, tubeLen / 2, upper);
-      upper.position.set(0, 0.0, 0);
-      const hinge = new THREE.Group(); axis.add(hinge); hinge.position.set(-R0, 0, 0); hinge.add(upper); upper.position.set(R0, 0, 0);
-      hinge.rotation.z = 0.0;
+      addTubePiece("half", 0, Math.PI, tubeLen, 0, axis, Math.PI); // 下半分（π..2π）
+      const upper = new THREE.Group();
+      addTubePiece("half", 0, Math.PI, tubeLen, 0, upper, 0);       // 上半分（0..π）
+      const hinge = new THREE.Group(); axis.add(hinge);
+      hinge.position.set(-R0, 0, 0); hinge.add(upper); upper.position.set(R0, 0, 0);
+      hinge.rotation.z = 0.95;
       let tt = 0;
       B.onUpdate((t, dt) => { tt += dt; hinge.rotation.z = 0.95 + 0.08 * Math.sin(tt * 1.1); });
-      hinge.rotation.z = 0.95;
-      const bl = blade(3.2, 2.9, [0, 0, 0], [Math.PI / 2, 0, 0]); bl.position.y = 0; specimenRoot.add(bl); bl.rotation.set(-Math.PI / 2, 0, 0);
-      // 縦切りの切片：上下2本の帯（絨毛が横から全長で見える）
+      const bl = blade(3.2, 2.9, [0, 0, 0], [-Math.PI / 2, 0, 0]); specimenRoot.add(bl);
+
+      // 縦切り切片（上下2本のSDF帯が内腔を向いて対向）
       const len = 2.4;
-      const E = K.wallElements(P, len, { fold: foldFn ? (u) => { const ph = (u / len) * 3 % 1; const d = Math.min(ph, 1 - ph); return d < 0.1 ? 0.2 * Math.cos(d / 0.1 * Math.PI / 2) ** 2 : 0; } : undefined, peyerCount: P.peyer ? 1 : 0, peyerAt: [0.7] });
-      const topSec = sectionFrom(E, (u, h) => [u - len / 2, R0 - h], len, false, 0.62);
-      const E2 = K.wallElements(P, len, { peyer: false, vPhase: 0.5 });
-      const botSec = sectionFrom(E2, (u, h) => [u - len / 2, -(R0 - h)], len, false, 0.62);
-      const both = new THREE.Group(); both.add(topSec, botSec);
+      const stripKey = `l2_sec_long_${sp}_${site}`;
+      const stripParts = L2_META_CACHE[stripKey] || (L2_META_CACHE[stripKey] = getL2StripLayers(sp, site, len, 0, P.hTop, 0.040, 56, "section_view", "sec_long"));
+      const buildWallStrip = (dir, hasPP) => {
+        const g = new THREE.Group();
+        addBandParts(stripParts, g, "clay", "section_view");
+        if (P.villi) {
+          const nV = Math.round(len / P.vGap);
+          const mats = [];
+          for (let i = 0; i < nV; i++) {
+            const u = -len * 0.5 + (i + 0.5) / nV * len;
+            if (hasPP && Math.abs(u - len * 0.2) < 0.24) continue;
+            mats.push(K.Mdir([u, P.hTop - 0.015, 0], [0, 1, 0], [1, 0.92 + 0.10 * Math.sin(i * 2.1), 0.26]));
+          }
+          const im = new THREE.InstancedMesh(flatVilGeo, K.mat("epi", "clay", { vertexColors: true }), mats.length);
+          mats.forEach((m, i) => im.setMatrixAt(i, m)); g.add(im);
+        } else {
+          const nC = Math.round(len / (P.cGap * 1.15));
+          const mats = [];
+          for (let i = 0; i < nC; i++) {
+            const u = -len * 0.5 + (i + 0.5) / nC * len;
+            mats.push(K.Mdir([u, P.hTop - P.cD * 0.48, 0.008], [0, 1, 0], [1, 1, 0.32]));
+          }
+          const im = new THREE.InstancedMesh(flatCryptGeo, K.mat("crypt_lumen", "clay", { vertexColors: true }), mats.length);
+          mats.forEach((m, i) => im.setMatrixAt(i, m)); g.add(im);
+        }
+        if (hasPP) {
+          const uPP = len * 0.2;
+          const mFol = new THREE.Mesh(flatFolGeo, K.mat("follicle", "clay", { vertexColors: true }));
+          mFol.position.set(uPP, P.hMuc0 + 0.04, 0.006); g.add(mFol);
+          const mGc = new THREE.Mesh(flatGcGeo, K.mat("gc", "clay", { vertexColors: true }));
+          mGc.position.set(uPP, P.hMuc0 + 0.05, 0.009); g.add(mGc);
+          const mFae = new THREE.Mesh(flatFaeGeo, K.mat("fae", "clay", { vertexColors: true }));
+          mFae.position.set(uPP, P.hTop - 0.01, 0.006); g.add(mFae);
+        }
+        if (P.brunner) {
+          const mats = [];
+          for (let i = 0; i < 12; i++) mats.push(K.M(-len * 0.45 + i * (len * 0.9 / 11), P.hSub0 + P.sub * 0.5, 0.007, 0, 0, 0, 1, 1, 1));
+          const im = new THREE.InstancedMesh(flatBrunGeo, K.mat("brunner", "clay", { vertexColors: true }), mats.length);
+          mats.forEach((m, i) => im.setMatrixAt(i, m)); g.add(im);
+        }
+        // dir > 0: 上の壁（漿膜が +R0、粘膜が下向き）; dir < 0: 下の壁（漿膜が -R0、粘膜が上向き）
+        if (dir > 0) { g.rotation.z = Math.PI; g.position.y = R0; }
+        else { g.position.y = -R0; }
+        return g;
+      };
+      const both = new THREE.Group();
+      both.add(buildWallStrip(1, P.peyer), buildWallStrip(-1, false));
+      both.scale.setScalar(0.60);
       putOnSlide(both);
       labelSec = [2.9, -0.82, 0.4]; labelSpec = [-1.7, 1.2, -0.6]; labelBlade = [-0.6, 0.02, 0.9];
     } else if (cut === "roll") {
-      // 開いて伸ばした帯を、端から巻いてロールにする（マウス）
-      const len = 7.2, width = 1.2;
-      const pitch = (P.hMax + 0.06) * 1.25;
-      const map = K.mapSpiral(0.18, pitch, len, P.hMax);
-      const E = K.wallElements(P, len, { peyerCount: P.peyer ? 3 : 0, peyerAt: [0.25, 0.55, 0.85] });
-      const shapes = K.elementsToShapes(E, map, len, {});
-      // ロール本体（渦巻きの断面を幅方向に伸ばした立体）
+      // スイスロール（マウス）：SDFの渦巻き本体＋外端から自然につながる開いた腸＋SDF切片
+      const width = 1.2;
+      const rollKey = `l2_roll_3d_${sp}_${site}`;
+      const rollData = L2_META_CACHE[rollKey] || (L2_META_CACHE[rollKey] = getL2SpiralLayers(sp, site, width, 86, "swiss_roll", "3d"));
+      const { rho0, pitch, thetaMax, parts: rollParts } = rollData;
       const roll = new THREE.Group();
-      shapes.forEach((s) => {
-        const geo = new THREE.ExtrudeGeometry(s.shape, { depth: s.z ? 0.02 : width, bevelEnabled: false, curveSegments: 4 });
-        if (s.z) geo.translate(0, 0, width);
-        const m = new THREE.Mesh(geo, K.mat(s.tissue, s.z ? "clay" : "wet")); m.castShadow = true; m.receiveShadow = true; m.userData.sid = s.sid || "swiss_roll"; B.pick.push(m);
-        roll.add(m);
-      });
-      roll.scale.setScalar(0.62); roll.position.set(-0.6, 0.0, -width * 0.62 / 2);
+      addBandParts(rollParts, roll, "wet");
+
+      const ppThetas = P.peyer ? [thetaMax * 0.28, thetaMax * 0.58, thetaMax * 0.85] : [];
+      const nearPPTh = (th) => ppThetas.some((t) => Math.abs(th - t) < 0.36);
+
+      // 渦巻き外側の粘膜面にSDF絨毛・パイエル板を並べる
+      if (P.villi) {
+        const vg = K.sdfVillus(P.vL * 0.85, P.vW, P.vLeaf, false, 16);
+        const mats = [];
+        const nZ = Math.max(3, Math.round(width / (P.vGap * 1.15)));
+        let th = 0.25;
+        while (th < thetaMax - 0.12) {
+          const R = rho0 + pitch * th / (Math.PI * 2) + P.hTop;
+          const dth = P.vGap / Math.max(0.35, R);
+          if (!nearPPTh(th)) {
+            const pt = spiralPt(rho0, pitch, th, P.hTop - 0.015);
+            for (let j = 0; j < nZ; j++) {
+              const z = -width * 0.44 + (j + 0.5) / nZ * (width * 0.88);
+              mats.push(K.Mdir([pt.x, pt.y, z], [pt.nx, pt.ny, 0], 1, K.rand() * 3));
+            }
+          }
+          th += dth;
+        }
+        const im = new THREE.InstancedMesh(vg, K.mat("epi", "wet", { vertexColors: true }), mats.length);
+        mats.forEach((m, i) => im.setMatrixAt(i, m));
+        im.castShadow = true; im.receiveShadow = true; im.userData.sid = "villus"; B.pick.push(im);
+        roll.add(im);
+      }
+      if (P.peyer) {
+        const domeG = K.sdfDome(0.15, 0.10, 0.14, false, 18);
+        for (const th of ppThetas) {
+          const pt = spiralPt(rho0, pitch, th, P.hTop - 0.01);
+          const dm = new THREE.Mesh(domeG, K.mat("fae", "wet", { vertexColors: true }));
+          dm.applyMatrix4(K.Mdir([pt.x, pt.y, width * 0.12], [pt.nx, pt.ny, 0], 1));
+          dm.castShadow = true; dm.userData.sid = "swiss_roll"; B.pick.push(dm); roll.add(dm);
+          const pf = spiralPt(rho0, pitch, th, P.hMuc0 + 0.03);
+          const fl = new THREE.Mesh(flatFolGeo, K.mat("follicle", "clay", { vertexColors: true }));
+          fl.applyMatrix4(K.Mdir([pf.x, pf.y, width * 0.5 + 0.008], [pf.nx, pf.ny, 0], 1));
+          roll.add(fl);
+        }
+      }
+      roll.scale.setScalar(0.56);
+      roll.position.set(-0.55, 0.02, 0);
       specimenRoot.add(roll);
-      // 巻く前の帯（開いた腸）：手前に伸びる
-      const tailLen = 2.2;
+
+      // 巻く前の帯（開いた腸）：渦巻きの外端から接線方向へ自然につなぐ
+      const tailLen = 1.95;
+      const tailKey = `l2_tail_${sp}_${site}`;
+      const tailParts = L2_META_CACHE[tailKey] || (L2_META_CACHE[tailKey] = getL2StripLayers(sp, site, tailLen, 0, P.hTop, width, 46, "opened_strip", "tail"));
       const strip = new THREE.Group();
-      const mapStrip = (u, h) => [u, h];
-      const Es = K.wallElements(P, tailLen, { peyer: false }).filter((e) => e.type === "band");
-      K.elementsToShapes(Es, mapStrip, tailLen, {}).forEach((s) => {
-        const geo = new THREE.ExtrudeGeometry(s.shape, { depth: width, bevelEnabled: false, curveSegments: 2 });
-        const m = new THREE.Mesh(geo, K.mat(s.tissue, "wet")); m.castShadow = true; m.receiveShadow = true; m.userData.sid = "opened_strip"; B.pick.push(m); strip.add(m);
-      });
+      addBandParts(tailParts, strip, "wet", "opened_strip");
+      if (P.villi) {
+        const vg = K.sdfVillus(P.vL * 0.85, P.vW, P.vLeaf, false, 16);
+        const mats = [];
+        const nX = Math.round(tailLen / P.vGap), nZ = Math.round(width / P.vGap);
+        for (let i = 0; i < nX; i++) for (let j = 0; j < nZ; j++) {
+          mats.push(K.Mdir([-tailLen * 0.5 + (i + 0.5) / nX * tailLen, P.hTop - 0.015, -width * 0.5 + (j + 0.5) / nZ * width], [0, 1, 0], 1, K.rand() * 3));
+        }
+        const im = new THREE.InstancedMesh(vg, K.mat("epi", "wet", { vertexColors: true }), mats.length);
+        mats.forEach((m, i) => im.setMatrixAt(i, m));
+        im.castShadow = true; im.userData.sid = "opened_strip"; B.pick.push(im); strip.add(im);
+      }
+      // 外端 (thetaMax) の接線角に合わせて滑らかに接続
+      const endPt = spiralPt(rho0, pitch, thetaMax, 0);
+      const tanAng = thetaMax + Math.PI * 0.5;
+      const stripHolder = new THREE.Group();
+      strip.position.set(tailLen * 0.46, 0, 0);
+      stripHolder.add(strip);
+      stripHolder.position.set(endPt.x, endPt.y, 0);
+      stripHolder.rotation.z = tanAng - Math.PI; // 帯の +y（粘膜）が渦巻きの外側法線と一致
+      roll.add(stripHolder);
+
+      const bl = blade(2.8, 2.8, [-0.55, 0.02, 0.40], [0, 0, 0]); specimenRoot.add(bl);
+
+      // スイスロール切片（スライド上：薄いSDF渦巻き切片）
+      const secKey = `l2_sec_roll_${sp}_${site}`;
+      const secData = L2_META_CACHE[secKey] || (L2_META_CACHE[secKey] = getL2SpiralLayers(sp, site, 0.040, 82, "section_view", "sec"));
+      const sec = new THREE.Group();
+      addBandParts(secData.parts, sec, "clay", "section_view");
       if (P.villi) {
         const mats = [];
-        for (let i = 0; i < Math.round(tailLen / P.vGap); i++) for (let j = 0; j < Math.round(width / P.vGap); j++) mats.push(K.Mdir([(i + 0.5) * P.vGap, P.hTop - 0.01, (j + 0.5) * P.vGap], [0, 1, 0], P.vLeaf ? [1.25, 1, 0.75] : 1, K.rand() * 3));
-        const im = new THREE.InstancedMesh(K.finger(P.vL, P.vW, 0.2, 10), K.mat("epi", "wet"), mats.length); mats.forEach((m, i) => im.setMatrixAt(i, m)); im.castShadow = true; im.userData.sid = "opened_strip"; B.pick.push(im); strip.add(im);
+        let th = 0.25;
+        while (th < thetaMax - 0.12) {
+          const R = rho0 + pitch * th / (Math.PI * 2) + P.hTop;
+          const dth = (P.vGap * 1.05) / Math.max(0.35, R);
+          if (!nearPPTh(th)) {
+            const pt = spiralPt(rho0, pitch, th, P.hTop - 0.015);
+            mats.push(K.Mdir([pt.x, pt.y, 0], [pt.nx, pt.ny, 0], [1, 0.86, 0.25]));
+          }
+          th += dth;
+        }
+        const im = new THREE.InstancedMesh(flatVilGeo, K.mat("epi", "clay", { vertexColors: true }), mats.length);
+        mats.forEach((m, i) => im.setMatrixAt(i, m)); sec.add(im);
+      } else {
+        const mats = [];
+        let th = 0.25;
+        while (th < thetaMax - 0.12) {
+          const R = rho0 + pitch * th / (Math.PI * 2) + P.hTop;
+          const dth = (P.cGap * 1.2) / Math.max(0.35, R);
+          const pt = spiralPt(rho0, pitch, th, P.hTop - P.cD * 0.45);
+          mats.push(K.Mdir([pt.x, pt.y, 0.008], [pt.nx, pt.ny, 0], [1, 1, 0.30]));
+          th += dth;
+        }
+        const im = new THREE.InstancedMesh(flatCryptGeo, K.mat("crypt_lumen", "clay", { vertexColors: true }), mats.length);
+        mats.forEach((m, i) => im.setMatrixAt(i, m)); sec.add(im);
       }
-      strip.scale.setScalar(0.62);
-      // ロールの外端（渦巻きの終わり）から手前右へ伸ばす
-      const endP = map(len, 0);
-      strip.position.set(-0.6 + endP[0] * 0.62, endP[1] * 0.62 - 0.0, -width * 0.62 / 2);
-      strip.rotation.z = -0.25;
-      specimenRoot.add(strip);
-      const bl = blade(2.6, 2.6, [-0.6, 0.0, 0.02], [0, 0, 0]); specimenRoot.add(bl);
-      const sec = sectionFrom(E, map, len, false, 0.42);
+      if (P.peyer) {
+        for (const th of ppThetas) {
+          const pf = spiralPt(rho0, pitch, th, P.hMuc0 + 0.03);
+          const fl = new THREE.Mesh(flatFolGeo, K.mat("follicle", "clay", { vertexColors: true }));
+          fl.applyMatrix4(K.Mdir([pf.x, pf.y, 0.006], [pf.nx, pf.ny, 0], 1)); sec.add(fl);
+          const gc = new THREE.Mesh(flatGcGeo, K.mat("gc", "clay", { vertexColors: true }));
+          gc.applyMatrix4(K.Mdir([pf.x, pf.y, 0.009], [pf.nx, pf.ny, 0], 1)); sec.add(gc);
+        }
+      }
+      sec.scale.setScalar(0.34);
       putOnSlide(sec);
-      labelSec = [2.9, -0.82, 0.4]; labelSpec = [-2.3, 1.0, 0]; labelBlade = [-2.3, 0.9, 0.0];
-      let tt = 0; B.onUpdate((t, dt) => { tt += dt; bl.position.z = 0.02 + Math.sin(tt * 1.2) * 0.06; });
+      labelSec = [2.9, -0.82, 0.4]; labelSpec = [-2.2, 1.38, 0]; labelBlade = [-1.15, 0.85, 0.45];
+      let tt = 0; B.onUpdate((t, dt) => { tt += dt; bl.position.z = 0.40 + Math.sin(tt * 1.2) * 0.06; });
     } else {
-      // 生検（ヒト）：内視鏡で粘膜の小片をつまみ、向きをそろえて置く
+      // 生検（ヒト）：開いた腸管＋ろ紙の上の粘膜小片（SDF）＋生検切片（SDF）
       const axis = new THREE.Group(); axis.rotation.y = Math.PI / 2; specimenRoot.add(axis);
-      tubePiece(Math.PI * 0.9, Math.PI * 2.1, -tubeLen / 2, tubeLen / 2, axis);
-      // ろ紙の上の小片
-      const paper = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.03, 0.9), K.matFixed(0xfbf9f4, "soft"));
-      paper.position.set(-1.7, -1.25, 1.1); groupSpec.add(paper);
+      addTubePiece("biopsy", Math.PI * 0.9, Math.PI * 2.1, tubeLen, 0, axis, 0);
+
+      // ろ紙（SDF丸角パッド）
+      const paper = new THREE.Mesh(K.sdfRoundBox(1.12, 0.036, 0.92, 0.012, 22), K.matFixed(0xfbf9f4, "soft", { vertexColors: true }));
+      paper.position.set(-1.7, -1.25, 1.1); paper.receiveShadow = true; groupSpec.add(paper);
       B.add(paper, "biopsy_paper");
+
       const len = 0.9;
-      const Eb = K.wallElements(P, len, { peyer: false }).filter((e) => !(e.type === "band" && (e.tissue === "serosa" || e.tissue === "long" || e.tissue === "circ")) && !(e.tissue === "plexus" && e.sid === "myenteric_plexus"));
       const lift = P.hSub0 + P.sub * 0.4;
-      Eb.forEach((e) => { if (e.type === "band" && e.tissue === "sub") { e.h0 = () => lift; } });
+      const bioKey = `l2_bio_3d_${sp}_${site}`;
+      const bioParts = L2_META_CACHE[bioKey] || (L2_META_CACHE[bioKey] = getL2StripLayers(sp, site, len, lift, P.hTop, 0.46, 38, "biopsy_piece", "bio3d"));
       const piece = new THREE.Group();
-      const shp = K.elementsToShapes(Eb, (u, h) => [u - len / 2, h - lift], len, {});
-      shp.forEach((s) => { const geo = new THREE.ExtrudeGeometry(s.shape, { depth: s.z ? 0.02 : 0.45, bevelEnabled: false, curveSegments: 4 }); if (s.z) geo.translate(0, 0, 0.45); const m = new THREE.Mesh(geo, K.mat(s.tissue, s.z ? "clay" : "wet")); m.castShadow = true; m.userData.sid = s.sid || "biopsy_piece"; B.pick.push(m); piece.add(m); });
-      piece.scale.setScalar(0.85); piece.position.set(-1.7, -1.235, 0.95); groupSpec.add(piece);
-      const bl = blade(1.4, 1.2, [-1.7, -0.9, 1.35], [0, 0, 0]); groupSpec.add(bl);
-      const sec = sectionFrom(Eb, (u, h) => [u - len / 2, h - lift], len, false, 1.05);
+      addBandParts(bioParts, piece, "wet", "biopsy_piece");
+      const bioH = P.hTop - lift;
+      if (P.villi) {
+        const vg = K.sdfVillus(P.vL, P.vW, P.vLeaf, false, 16);
+        const mats = [];
+        const nX = Math.max(3, Math.round(len / P.vGap)), nZ = Math.max(2, Math.round(0.46 / P.vGap));
+        for (let i = 0; i < nX; i++) for (let j = 0; j < nZ; j++) {
+          mats.push(K.Mdir([-len * 0.5 + (i + 0.5) / nX * len, bioH - 0.012, -0.23 + (j + 0.5) / nZ * 0.46], [0, 1, 0], 1, K.rand() * 3));
+        }
+        const im = new THREE.InstancedMesh(vg, K.mat("epi", "wet", { vertexColors: true }), mats.length);
+        mats.forEach((m, i) => im.setMatrixAt(i, m));
+        im.castShadow = true; im.userData.sid = "villus"; B.pick.push(im); piece.add(im);
+      } else {
+        const cg = K.sdfEllipsoid(P.cW * 0.55, 0.012, P.cW * 0.55, 12);
+        const mats = [];
+        for (let i = 0; i < 8; i++) for (let j = 0; j < 4; j++) {
+          mats.push(K.Mdir([-len * 0.42 + i * (len * 0.84 / 7), bioH + 0.002, -0.17 + j * 0.11], [0, 1, 0], 1));
+        }
+        const im = new THREE.InstancedMesh(cg, K.mat("crypt_lumen", "soft", { vertexColors: true }), mats.length);
+        mats.forEach((m, i) => im.setMatrixAt(i, m));
+        im.userData.sid = "crypt"; B.pick.push(im); piece.add(im);
+      }
+      piece.scale.setScalar(0.85); piece.position.set(-1.7, -1.23, 1.1); groupSpec.add(piece);
+
+      const bl = blade(1.4, 1.2, [-1.7, -0.9, 1.32], [0, 0, 0]); groupSpec.add(bl);
+
+      // 生検切片（スライド上）
+      const secBioKey = `l2_sec_bio_${sp}_${site}`;
+      const secBioParts = L2_META_CACHE[secBioKey] || (L2_META_CACHE[secBioKey] = getL2StripLayers(sp, site, len, lift, P.hTop, 0.040, 38, "section_view", "secbio"));
+      const sec = new THREE.Group();
+      addBandParts(secBioParts, sec, "clay", "section_view");
+      if (P.villi) {
+        const nV = Math.max(3, Math.round(len / P.vGap));
+        const mats = [];
+        for (let i = 0; i < nV; i++) mats.push(K.Mdir([-len * 0.5 + (i + 0.5) / nV * len, bioH - 0.012, 0], [0, 1, 0], [1, 0.92 + 0.08 * Math.sin(i * 2.1), 0.28]));
+        const im = new THREE.InstancedMesh(flatVilGeo, K.mat("epi", "clay", { vertexColors: true }), mats.length);
+        mats.forEach((m, i) => im.setMatrixAt(i, m)); sec.add(im);
+      } else {
+        const nC = Math.max(4, Math.round(len / (P.cGap * 1.15)));
+        const mats = [];
+        for (let i = 0; i < nC; i++) mats.push(K.Mdir([-len * 0.5 + (i + 0.5) / nC * len, bioH - P.cD * 0.45, 0.008], [0, 1, 0], [1, 1, 0.32]));
+        const im = new THREE.InstancedMesh(flatCryptGeo, K.mat("crypt_lumen", "clay", { vertexColors: true }), mats.length);
+        mats.forEach((m, i) => im.setMatrixAt(i, m)); sec.add(im);
+      }
+      sec.position.y = -bioH * 0.45;
+      sec.scale.setScalar(1.05);
       putOnSlide(sec);
       labelSec = [2.9, -0.82, 0.4]; labelSpec = [-1.7, 1.2, 0]; labelBlade = [-1.7, -0.5, 1.4];
       let tt = 0; B.onUpdate((t, dt) => { tt += dt; bl.position.x = -1.7 + Math.sin(tt * 1.2) * 0.05; });
