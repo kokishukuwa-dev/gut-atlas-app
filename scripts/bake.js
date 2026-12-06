@@ -57,8 +57,9 @@ const SITES = ["ileum", "duo", "colon"]; // デフォルト起動 mouse/ileum/tr
 const CUTS = ["trans", "long", "roll", "biopsy"];
 
 for (const sp of SPECIES) {
+  const cuts = sp === "human" ? ["trans", "long", "biopsy"] : ["trans", "long", "roll"];
   for (const site of SITES) {
-    for (const cut of CUTS) {
+    for (const cut of cuts) {
       for (let lv = 0; lv < 5; lv++) {
         if (lv === 4 && cut !== "trans") continue;
         curCtx = { lv, sp, site, cut };

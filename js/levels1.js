@@ -820,7 +820,7 @@
     const rMax = R0 + (P.taenia ? 0.06 : 0.03) + 0.06;
     const bmin = kind === "half" ? [-rMax, -0.06, -halfL - 0.06] : [-rMax, -rMax, -halfL - 0.06];
     const bmax = [rMax, rMax, halfL + 0.06];
-    const res = kind === "full" ? 66 : 72;
+    const res = len < 0.15 ? 48 : (kind === "full" ? 56 : 60);
     const raw = S.mesh(f, bmin, bmax, res, {
       color: K.aoTint(3.2, 0.08), ao: f, aoDist: 0.24, aoMin: 0.54, skipInterior: true
     });
@@ -1105,7 +1105,7 @@
       // 縦切り切片（上下2本のSDF帯が内腔を向いて対向）
       const len = 2.4;
       const stripKey = `l2_sec_long_${sp}_${site}`;
-      const stripParts = L2_META_CACHE[stripKey] || (L2_META_CACHE[stripKey] = getL2StripLayers(sp, site, len, 0, P.hTop, 0.040, 56, "section_view", "sec_long"));
+      const stripParts = L2_META_CACHE[stripKey] || (L2_META_CACHE[stripKey] = getL2StripLayers(sp, site, len, 0, P.hTop, 0.040, 44, "section_view", "sec_long"));
       const buildWallStrip = (dir, hasPP) => {
         const g = new THREE.Group();
         addBandParts(stripParts, g, "clay", "section_view");
@@ -1158,7 +1158,7 @@
       // スイスロール（マウス）：SDFの渦巻き本体＋外端から自然につながる開いた腸＋SDF切片
       const width = 1.2;
       const rollKey = `l2_roll_3d_${sp}_${site}`;
-      const rollData = L2_META_CACHE[rollKey] || (L2_META_CACHE[rollKey] = getL2SpiralLayers(sp, site, width, 86, "swiss_roll", "3d"));
+      const rollData = L2_META_CACHE[rollKey] || (L2_META_CACHE[rollKey] = getL2SpiralLayers(sp, site, width, 72, "swiss_roll", "3d"));
       const { rho0, pitch, thetaMax, parts: rollParts } = rollData;
       const roll = new THREE.Group();
       addBandParts(rollParts, roll, "wet");
@@ -1209,7 +1209,7 @@
       // 巻く前の帯（開いた腸）：渦巻きの外端から接線方向へ自然につなぐ
       const tailLen = 1.95;
       const tailKey = `l2_tail_${sp}_${site}`;
-      const tailParts = L2_META_CACHE[tailKey] || (L2_META_CACHE[tailKey] = getL2StripLayers(sp, site, tailLen, 0, P.hTop, width, 46, "opened_strip", "tail"));
+      const tailParts = L2_META_CACHE[tailKey] || (L2_META_CACHE[tailKey] = getL2StripLayers(sp, site, tailLen, 0, P.hTop, width, 38, "opened_strip", "tail"));
       const strip = new THREE.Group();
       addBandParts(tailParts, strip, "wet", "opened_strip");
       if (P.villi) {
@@ -1237,7 +1237,7 @@
 
       // スイスロール切片（スライド上：薄いSDF渦巻き切片）
       const secKey = `l2_sec_roll_${sp}_${site}`;
-      const secData = L2_META_CACHE[secKey] || (L2_META_CACHE[secKey] = getL2SpiralLayers(sp, site, 0.040, 82, "section_view", "sec"));
+      const secData = L2_META_CACHE[secKey] || (L2_META_CACHE[secKey] = getL2SpiralLayers(sp, site, 0.040, 64, "section_view", "sec"));
       const sec = new THREE.Group();
       addBandParts(secData.parts, sec, "clay", "section_view");
       if (P.villi) {
@@ -1293,7 +1293,7 @@
       const len = 0.9;
       const lift = P.hSub0 + P.sub * 0.4;
       const bioKey = `l2_bio_3d_${sp}_${site}`;
-      const bioParts = L2_META_CACHE[bioKey] || (L2_META_CACHE[bioKey] = getL2StripLayers(sp, site, len, lift, P.hTop, 0.46, 38, "biopsy_piece", "bio3d"));
+      const bioParts = L2_META_CACHE[bioKey] || (L2_META_CACHE[bioKey] = getL2StripLayers(sp, site, len, lift, P.hTop, 0.46, 34, "biopsy_piece", "bio3d"));
       const piece = new THREE.Group();
       addBandParts(bioParts, piece, "wet", "biopsy_piece");
       const bioH = P.hTop - lift;
@@ -1323,7 +1323,7 @@
 
       // 生検切片（スライド上）
       const secBioKey = `l2_sec_bio_${sp}_${site}`;
-      const secBioParts = L2_META_CACHE[secBioKey] || (L2_META_CACHE[secBioKey] = getL2StripLayers(sp, site, len, lift, P.hTop, 0.040, 38, "section_view", "secbio"));
+      const secBioParts = L2_META_CACHE[secBioKey] || (L2_META_CACHE[secBioKey] = getL2StripLayers(sp, site, len, lift, P.hTop, 0.040, 32, "section_view", "secbio"));
       const sec = new THREE.Group();
       addBandParts(secBioParts, sec, "clay", "section_view");
       if (P.villi) {

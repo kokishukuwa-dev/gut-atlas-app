@@ -154,7 +154,7 @@
 
     const bmin = [X0 - 0.08, yBot - 0.08, -D - 0.08];
     const bmax = [X1 + 0.08, colon ? 0.12 : Hv + 0.08, 0.06];
-    const raw = S.mesh(fBlock, bmin, bmax, 118, {
+    const raw = S.mesh(fBlock, bmin, bmax, 94, {
       color: K.aoTint(2.8, 0.06), ao: fBlock, aoDist: 0.22, aoMin: 0.52, skipInterior: true
     });
 
